@@ -336,6 +336,14 @@ jobs:
             exit 1
           fi
 
+      # **The release profile links differently from everything above.** Thin
+      # LTO once dropped a symbol ort's prebuilt CoreML code needs, and only
+      # `package.yml` builds release, so a broken link went unseen until a
+      # local install hit it (DECISIONS Q355). macOS only: that is where it broke.
+      - name: Release build links
+        if: runner.os == 'macOS'
+        run: cargo build --release -p evertranscript
+
   client:
     name: Electron Client
     runs-on: ubuntu-latest

@@ -3950,3 +3950,13 @@ Granola 7.515.1 never waits longer after a release; within 5 minutes of the sche
 **Justification:** Checked on m6 against the CI's two diarization models (sha256 verified). `diarize::live` passes 27 of 27, `enrolment_vertical` 1, `guarantees` 8, and the workspace suite, the sidecar build and the bindings check all pass. Windows and macOS CI on this commit are the remaining check.
 **Outcome:** applied
 **Ref:** (this commit), Q352
+
+## Q355 — interactive/redimnet2-bakeoff — deviation
+
+**Question:** Since Q354's `ort` rc.15, `cargo build --release` fails to link on macOS: `___isPlatformVersionAtLeast` is undefined, referenced from ONNX Runtime 1.31.0's CoreML code (`host_utils.mm.o`, `model.mm.o`) in ort-sys's prebuilt. The aarch64-apple-darwin prebuilt always carries CoreML; its only feature sets are `coreml` and `coreml,webgpu`. Debug builds link, because Rust std defines the symbol (`T ___isPlatformVersionAtLeast` in a debug binary). Under `lto = "thin"` std's copy is dropped, since only native code calls it. CI builds debug only and `package.yml` has not run since rc.15, so nothing caught it until a local release build. How is the release link fixed?
+**Options considered:** `lto = false` / keep thin LTO and link `libclang_rt.osx.a` from a macOS `build.rs` (`clang --print-runtime-dir`) / keep thin LTO and force std's symbol to survive from Rust (untested)
+**Chosen:** `lto = false`, with a `shortcut:` comment naming the cause and the fallback, which is the explicit compiler-runtime link. CI's macOS leg gains a "Release build links" step (`cargo build --release -p evertranscript`), so a release-only link failure turns a push red, not a tag.
+**Decided-by:** advisor (approach); agent (diagnosis, CI gate placement)
+**Justification:** `CARGO_PROFILE_RELEASE_LTO=false` links and the symbol is present, which is the smallest complete fix. The heavy compute (whisper.cpp, llama.cpp, ONNX Runtime) is C/C++ outside Rust LTO. That runtime cost is argued, not measured. Sizes with LTO off: `evertranscript` 35,124,688 B and `evertranscript-summarizer` 5,209,920 B. There is no like-for-like thin-LTO baseline, because the current source cannot link with it. The installed thin-LTO build (33,921,136 B and 4,807,312 B) comes from older source. Diarization output is unchanged: an AMI IS1009a RTTM from the LTO-off `rttm` example is byte-identical to the thin-LTO-era run. If LTO is ever measured to matter, take the `build.rs` route.
+**Outcome:** applied
+**Ref:** (this commit), Q354

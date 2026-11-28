@@ -164,5 +164,6 @@ version = "0.3"
 features = ["CFDictionary", "CFString", "CFNumber", "CFBase"]
 
 [profile.release]
-lto = "thin"
+# shortcut: thin LTO drops std's ___isPlatformVersionAtLeast, which ort rc.15's CoreML code needs, so the macOS release link fails; link libclang_rt.osx.a from a build.rs instead if LTO is ever measured to matter (DECISIONS Q355).
+lto = false
 strip = true
