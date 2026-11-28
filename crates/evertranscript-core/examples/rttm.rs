@@ -18,6 +18,11 @@
 //! also written as JSON lines, before clustering. That is what an oracle
 //! (perfect clustering) and a merge-threshold sweep re-cluster from, so both
 //! score the same turns the product would place.
+//!
+//! With `EVERTRANSCRIPT_RTTM_SWEEP=<dir>` and
+//! `EVERTRANSCRIPT_RTTM_THRESHOLDS=0.55,0.60,...` the same observations are
+//! also clustered at each threshold, written as `<dir>/<threshold>/<uri>.rttm`
+//! (`scripts/der/README.md`).
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -27,12 +32,14 @@ use std::io::Write;
 
 use evertranscript_core::diarize::Cancel;
 use evertranscript_core::diarize::Cluster;
+use evertranscript_core::diarize::Diarization;
 use evertranscript_core::diarize::Embedding;
 use evertranscript_core::diarize::MeetingAudio;
 use evertranscript_core::diarize::cluster::agglomerate;
 use evertranscript_core::diarize::fbank::SAMPLE_RATE;
 use evertranscript_core::diarize::live::LiveDiarizer;
 use evertranscript_core::diarize::live::assemble;
+use evertranscript_core::diarize::live::cluster_observed;
 use evertranscript_core::diarize::live::provisional_of;
 
 fn main() {
@@ -123,6 +130,25 @@ fn main() {
         started.elapsed().as_secs_f64()
     );
 
+    print!("{}", rttm(&uri, &result));
+
+    // A merge-threshold sweep from one inference: `<dir>/<threshold>/<uri>.rttm`
+    // for each threshold, clustered by production's own `cluster_observed`.
+    if let Ok(sweep) = std::env::var("EVERTRANSCRIPT_RTTM_SWEEP") {
+        let thresholds = std::env::var("EVERTRANSCRIPT_RTTM_THRESHOLDS")
+            .expect("EVERTRANSCRIPT_RTTM_SWEEP needs EVERTRANSCRIPT_RTTM_THRESHOLDS=0.5,0.6,...");
+        for threshold in thresholds.split(',') {
+            let value: f32 = threshold.trim().parse().expect("threshold is a number");
+            let dir = PathBuf::from(&sweep).join(threshold.trim());
+            std::fs::create_dir_all(&dir).expect("create sweep dir");
+            let swept = cluster_observed(&observed, value);
+            std::fs::write(dir.join(format!("{uri}.rttm")), rttm(&uri, &swept))
+                .expect("write sweep rttm");
+        }
+    }
+}
+
+fn rttm(uri: &str, result: &Diarization) -> String {
     let mut out = String::new();
     for turn in &result.turns {
         let start = turn.start.millis() as f64 / 1000.0;
@@ -137,7 +163,7 @@ fn main() {
             turn.cluster.index()
         ));
     }
-    print!("{out}");
+    out
 }
 
 fn resample(samples: &[f32], from_rate: u32) -> Vec<f32> {

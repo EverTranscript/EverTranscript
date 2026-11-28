@@ -34,6 +34,26 @@ uv run --python 3.12 --with pyannote.metrics --with numpy \
   scripts/der/recluster.py dev hyp/dev oracle 0.5 0.55 0.6 0.65
 ```
 
+**A merge-threshold sweep in Rust.** `recluster.py`'s threshold mode is a
+cubic NumPy loop, about ten minutes per threshold per split. The `rttm`
+example can do the sweep itself, from one inference per meeting, through
+production's own `live::cluster_observed`. It writes
+`<dir>/<threshold>/<meeting>.rttm` for each threshold, so each threshold
+scores like any other hyp directory:
+
+```sh
+EVERTRANSCRIPT_DIARIZE_MODELS=$DER_DIR/models \
+EVERTRANSCRIPT_RTTM_SWEEP=$DER_DIR/sweep-dev \
+EVERTRANSCRIPT_RTTM_THRESHOLDS=0.50,0.55,0.60,0.65,0.70 \
+  target/release/examples/rttm $DER_DIR/audio/<meeting>.Mix-Headset.wav <meeting> > /dev/null
+scripts/der/score.sh dev sweep-dev/0.60
+```
+
+At `MERGE_THRESHOLD` its output is byte-identical to the shipped RTTM. To
+compare embeddings, point `EVERTRANSCRIPT_DIARIZE_MODELS` at a folder holding
+the other `embedding.onnx`. Pick each model's threshold on dev, then score
+test once at that threshold.
+
 **Recognition across meetings**, for `MATCH_FLOOR` and `MATCH_MARGIN`:
 `recognition.py` builds one voiceprint per person per meeting from clean
 reference windows, then for each such probe scores it against one gallery
