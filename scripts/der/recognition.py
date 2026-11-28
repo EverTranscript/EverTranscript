@@ -1,10 +1,13 @@
 """Cross-meeting recognition, to check MATCH_FLOOR and MATCH_MARGIN against real colleagues.
 
 usage: uv run --python 3.12 --with onnxruntime --with numpy scripts/der/recognition.py <test|dev> [meeting,to,exclude]
+$DER_MODELS names the folder under $DER_DIR holding embedding.onnx (default `models`), so a candidate
+embedding is measured the same way as the shipped one.
 
 A voiceprint per (meeting, reference speaker) is the mean of that speaker's clean 3 s windows (reference
 turns >= 3 s whose middle 3 s nobody else overlaps), L2-normalised, embedded through a NumPy copy of
-`fbank.rs` (the golden test in fbank.rs pins the Rust one to torchaudio; this copy is checked against it
+`fbank.rs` for a model that takes `input_features`, or as raw 16 kHz samples for one that takes
+`waveform` (ReDimNet2, which carries its own mel front end). (The golden test in fbank.rs pins the Rust one to torchaudio; this copy is checked against it
 by the parity numbers in DECISIONS Q115). The product's protocol: each such print is a probe, and the
 gallery holds ONE print per person of the same series, the centroid of that person's prints from the
 OTHER meetings. Reports correct and impostor score distributions, the margin between the right person
@@ -16,7 +19,10 @@ DER_DIR = pathlib.Path(os.environ.get("DER_DIR", pathlib.Path.home() / ".cache/e
 split = sys.argv[1] if len(sys.argv) > 1 else "test"
 EXCLUDE = set(sys.argv[2].split(",")) if len(sys.argv) > 2 else set()
 setup = DER_DIR / "setup"; meetings = setup.joinpath(f"lists/{split}.meetings.txt").read_text().split()
-sess = ort.InferenceSession(str(DER_DIR / "models/embedding.onnx"), providers=["CPUExecutionProvider"])
+sess = ort.InferenceSession(str(DER_DIR / os.environ.get("DER_MODELS", "models") / "embedding.onnx"), providers=["CPUExecutionProvider"])
+INPUT = sess.get_inputs()[0].name
+if INPUT not in ("input_features", "waveform"):
+    sys.exit(f"unsupported embedding input {INPUT!r}: expected input_features (fbank) or waveform (16 kHz samples)")
 
 def fbank(x):
     n_fft, flen, hop, nmel = 512, 400, 160, 80
@@ -36,7 +42,8 @@ def fbank(x):
     return f - f.mean(0, keepdims=True)
 
 def embed(x):
-    v = sess.run(None, {"input_features": fbank(x)[None]})[0][0]; return v / np.linalg.norm(v)
+    feed = fbank(x)[None] if INPUT == "input_features" else x[None].astype(np.float32)
+    v = sess.run(None, {INPUT: feed})[0][0]; return v / np.linalg.norm(v)
 
 prints = {}  # (series, meeting, speaker) -> vector
 windows_of = {}
@@ -90,7 +97,7 @@ print("windows behind the lowest correct scores:", [(m, p, windows_of.get((m, p)
 print("wrong nearest:", wrong)
 print("lowest correct scores:", sorted(per_probe, key=lambda r: r[2])[:6])
 print("highest impostor:", sorted(per_probe, key=lambda r: -r[3])[:4])
-for floor in (0.45, 0.50, 0.55, 0.60, 0.62):
+for floor in (0.45, 0.50, 0.55, 0.60, 0.62, 0.70, 0.80):
     for margin in (0.0, 0.05, 0.08, 0.10):
         acc = (same >= floor) & (margins >= margin)
         fa = ((diff >= floor)).mean()

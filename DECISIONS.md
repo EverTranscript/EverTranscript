@@ -3960,3 +3960,68 @@ Granola 7.515.1 never waits longer after a release; within 5 minutes of the sche
 **Justification:** `CARGO_PROFILE_RELEASE_LTO=false` links and the symbol is present, which is the smallest complete fix. The heavy compute (whisper.cpp, llama.cpp, ONNX Runtime) is C/C++ outside Rust LTO. That runtime cost is argued, not measured. Sizes with LTO off: `evertranscript` 35,124,688 B and `evertranscript-summarizer` 5,209,920 B. There is no like-for-like thin-LTO baseline, because the current source cannot link with it. The installed thin-LTO build (33,921,136 B and 4,807,312 B) comes from older source. Diarization output is unchanged: an AMI IS1009a RTTM from the LTO-off `rttm` example is byte-identical to the thin-LTO-era run. If LTO is ever measured to matter, take the `build.rs` route.
 **Outcome:** applied
 **Ref:** (this commit), Q354
+
+## Q356 — interactive/redimnet2-bakeoff — gate-resolution
+
+**Question:** What does a larger upstream ReDimNet2 checkpoint have to show before it replaces the shipped B3?
+**Options considered:** adopt on any DER gain / a 2.0-point held-out DER bar plus recognition no worse and a cost limit
+**Chosen:** The protocol and bar in `.scratch/redimnet2-bakeoff/spec.md`, written before any candidate result was read. `b4-vox2-lm` and `b5-vox2-lm` are eligible; `b6-vox2-lm` is measured as a reference only. The merge threshold is chosen on AMI dev only, then each model is read once on BUT's test split. Adoption needs all of: test DER at least 2.0 points under B3's 24.6%; recognition share of returning people ≥ B3's and share of impostor scores over the floor ≤ B3's (`recognition.py`, IB4001/IB4002 excluded, match point chosen on dev from 0.62/0.08, 0.70/0.08, 0.80/0.00); diarize time ≤ 2× B3's.
+**Decided-by:** human (grilling session, 2026-11-28)
+**Justification:** On 2026-11-28 the threshold alone moved DER 1.5 to 3 points per 0.05 step, and diarizeapp's different model won by 1.1 points, inside that noise. Q143's advisor proposed the same 2.0-point held-out bar for the same reason. Without a recognition criterion, a model could cluster better inside a meeting while recognizing people worse across meetings, and DER cannot see that.
+**Outcome:** applied
+**Ref:** (bake-off commit), Q143, Q149, Q231
+
+## Q357 — interactive/redimnet2-bakeoff — deviation
+
+**Question:** `scripts/export-redimnet2.py` pins `scipy==1.15.3`, which no longer loads on this macOS: `_spropack.cpython-312-darwin.so` fails to dlopen ("section '__DATA/__thread_bss' has a zero-fill section type, but offset field is not zero"). The export cannot run. What replaces the pin?
+**Options considered:** keep 1.15.3 and export elsewhere / `scipy==1.16.3`
+**Chosen:** `scipy==1.16.3`. `--model` now selects the upstream size (b0 to b6, always `vox2` `lm`), so one script exports every bake-off candidate.
+**Decided-by:** agent
+**Justification:** Re-exporting B3 under 1.16.3 gives the shipped file byte for byte: sha256 `dcecdce7…`, 18,045,013 B, cosine 1.0000 against PyTorch at 3 s and 6 s. So the bump changes nothing about the published artifact, and it keeps the export reproducible on current macOS. B4, B5 and B6 pass the same gate (Q356).
+**Outcome:** applied
+**Ref:** (bake-off commit), Q356
+
+## Q358 — interactive/redimnet2-bakeoff — deviation
+
+**Question:** The background chain that was to score the bake-off waited forever after the eight sweep phases finished. Why, and what was rerun?
+**Options considered:** rerun the sweeps / restart only the scoring and recognition stage
+**Chosen:** Restart only the scoring and recognition stage. The chain's completion check counted RTTMs with `ls … | wc -l`. In this host's agent shell `ls` is an eza alias that prints a header line, so each folder counted one file too many (17 against 16, 19 against 18) and the wait never ended. All eight inference phases (b3 to b6, test and dev) had already finished: every meeting has an RTTM at every threshold, all eight exited 0, and no sweep log contains `FAILED`. The waiting chain was stopped, and `lock-and-score.sh` followed by `recognition.py` ran unchanged. The protocol is the same: each threshold locked on dev only, test read at that one point (Q356).
+**Decided-by:** agent
+**Justification:** The fault was in orchestration, not in the measurement. Rerunning inference would have repeated about three hours of uncontended work and produced identical RTTMs. The timings come from the sweeps themselves, so the restart cannot touch them. No held-out point was read before the restart.
+**Outcome:** applied
+**Ref:** (bake-off commit), Q356
+
+## Q359 — interactive/redimnet2-bakeoff — gate-resolution
+
+**Question:** Q356 picks each model's recognition match point on dev from 0.62/0.08, 0.70/0.08 and 0.80/0.00. Which point wins when dev results tie?
+**Options considered:** the strictest tied point / the shipped 0.62/0.08
+**Chosen:** When dev results tie on both recognition criteria (share of returning people recognized, share of impostor scores above the floor), the shipped 0.62/0.08 stays. Test recognition is then read at the locked point only. Written before any candidate test recognition was read.
+**Decided-by:** agent (proposal); advisor (agreement)
+**Justification:** On dev both B3 and B4 sit at 100% recognized and 0% impostors at 0.62/0.08 and 0.70/0.08, and B4 also at 0.80/0.00. Without a rule, a tie leaves the choice open after the fact. Keeping the shipped point means a tie never moves the match point, and the comparison holds the operating point fixed.
+**Outcome:** applied
+**Ref:** (bake-off commit), Q356, Q231
+
+## Q360 — interactive/redimnet2-bakeoff — gate-resolution
+
+**Question:** Does `b4-vox2-lm` or `b5-vox2-lm` clear Q356's bar to replace the shipped B3 embedding?
+**Options considered:** adopt B4 / adopt B5 / keep B3
+**Chosen:** Keep B3. Neither candidate clears the bar, so nothing is uploaded and the registry is unchanged.
+**Decided-by:** agent (applying Q356's predeclared bar)
+**Justification:** AMI, BUT's splits, every model run on one binary (`rttm` example, LTO off, Q355), one model at a time:
+
+| model | dev-locked threshold | dev DER | test DER | test vs B3 | test recognition @0.62/0.08 | diarize + load, 16 test meetings | ratio |
+|---|---|---|---|---|---|---|---|
+| b3 (shipped) | 0.60 | 26.0 | 24.6 | — | 100% recognized, 0% impostors | 778 s | 1.00× |
+| b4 | 0.60 | 25.3 | 24.5 | −0.1 | 100%, 0% | 1006 s | 1.29× |
+| b5 | 0.60 | 25.1 | 24.6 | 0.0 | 100%, 0% | 1465 s | 1.88× |
+| b6 (reference) | 0.60 | 24.5 | 24.1 | −0.5 | 100%, 0% | 1848 s | 2.37× |
+
+The DER bar needed at least 2.0 points under 24.6, and the best eligible candidate gains 0.1. On dev the gains grow with size (26.0 to 25.1), all in confusion, but on test they shrink to nothing. Recognition passes for every model but cannot separate them: all four reach 100%/0% on both splits at the locked point (Q359 locks the shipped 0.62/0.08 on a dev tie). B5 passes the cost bar narrowly, and B6 fails it as well as being ineligible.
+**Limits:**
+- Runtime was measured on the M5 only; that the ratio carries to the M1 baseline is assumed.
+- Model load was timed as `rttm` wall time on a 1 s clip (median of three: 1.28, 1.26, 1.40, 1.59 s).
+- Recognition is at its ceiling on AMI (62 test probes), so "no worse" is weak evidence.
+- AMI Mix-Headset is cleaner than a laptop microphone and is not this product's two-leg capture.
+- One inference run per model.
+**Outcome:** applied
+**Ref:** (bake-off commit), Q356, Q357, Q358, Q359

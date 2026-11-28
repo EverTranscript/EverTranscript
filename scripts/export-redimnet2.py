@@ -7,12 +7,14 @@
 #   "onnxruntime==1.22.1",
 #   "onnxscript==0.3.2",
 #   "numpy<2.3",
-#   "scipy==1.15.3",
+#   "scipy==1.16.3",
 # ]
 # ///
-"""Exports ReDimNet2-B3 (PalabraAI/redimnet2, MIT) to ONNX for EverTranscript.
+"""Exports ReDimNet2 (PalabraAI/redimnet2, MIT) to ONNX for EverTranscript.
 
-    uv run scripts/export-redimnet2.py [--out models/redimnet2-b3-vox2-lm.onnx]
+    uv run scripts/export-redimnet2.py [--model b3] [--out target/models/redimnet2-b3-vox2-lm.onnx]
+
+`--model` picks the upstream size, b0 to b6, always the `vox2` `lm` checkpoint.
 
 The graph takes `waveform [N, T]` float32 at 16 kHz and returns `embedding
 [N, 192]`, mel frontend included, so the Rust side feeds raw audio (Granola's
@@ -33,7 +35,6 @@ import numpy as np
 import torch
 
 UPSTREAM = "PalabraAI/redimnet2:v1.0.0"
-MODEL = ("b3", "lm", "vox2")
 EMBED_DIM = 192
 SAMPLE_RATE = 16_000
 OPSET = 18
@@ -52,9 +53,11 @@ def fixed_waveform(seconds: float = 3.0) -> torch.Tensor:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", default="target/models/redimnet2-b3-vox2-lm.onnx")
+    parser.add_argument("--model", default="b3", choices=[f"b{i}" for i in range(7)])
+    parser.add_argument("--out")
     args = parser.parse_args()
-    out = pathlib.Path(args.out)
+    MODEL = (args.model, "lm", "vox2")
+    out = pathlib.Path(args.out or f"target/models/redimnet2-{args.model}-vox2-lm.onnx")
     out.parent.mkdir(parents=True, exist_ok=True)
 
     torch.manual_seed(0)
