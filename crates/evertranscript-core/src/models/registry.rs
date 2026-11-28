@@ -243,7 +243,7 @@ pub const DIARIZE_SEGMENTATION: ModelEntry = ModelEntry {
 };
 
 /// The embedding that makes a Voiceprint: ReDimNet2-B3, trained on
-/// VoxBlink2 + VoxCeleb2 with large-margin fine-tuning (PalabraAI/redimnet2
+/// VoxCeleb2-dev with large-margin fine-tuning (PalabraAI/redimnet2
 /// v1.0.0, MIT). Adopted 2026-09-17 on the measured record (DECISIONS Q140,
 /// Q143): 26.01% against WeSpeaker's 29.13% DER on AMI dev, 24.62% against
 /// 28.64% held-out, all of the held-out gap confusion.
@@ -266,7 +266,7 @@ pub const DIARIZE_SEGMENTATION: ModelEntry = ModelEntry {
 /// still pending in `store::schema`; until those are registered, it runs.
 pub const DIARIZE_EMBEDDING: ModelEntry = ModelEntry {
     key: "redimnet2-b3-vox2-lm",
-    display_name: "ReDimNet2-B3 (VoxBlink2 + VoxCeleb2, LM)",
+    display_name: "ReDimNet2-B3 (VoxCeleb2, LM)",
     filename: "diarize-embedding.onnx",
     remote_path: "soulmachine/evertranscript-redimnet2-b3-vox2-lm/resolve/main/redimnet2-b3-vox2-lm.onnx",
     integrity: Integrity {
