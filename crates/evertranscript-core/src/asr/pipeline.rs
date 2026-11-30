@@ -63,6 +63,8 @@ pub struct TranscriptionPipeline {
     /// starts: changing it mid-recording would leave one transcript written
     /// two ways.
     script: ChineseScript,
+    /// Where the audio pushed so far ends on the capture clock.
+    received_to_ms: u64,
 }
 
 impl TranscriptionPipeline {
@@ -83,6 +85,7 @@ impl TranscriptionPipeline {
             system_loudness: dsp::LoudnessNormalizer::new(WHISPER_RATE).ok(),
             echo: Some(aec::EchoCanceller::new(WHISPER_RATE)),
             script: ChineseScript::default(),
+            received_to_ms: 0,
         }
     }
 
@@ -104,7 +107,28 @@ impl TranscriptionPipeline {
 
     /// Feeds one stereo capture block, returning any segments that completed.
     pub fn push(&mut self, block: &StereoBlock) -> Vec<TranscribedSegment> {
-        let (mic, system) = split(block);
+        // A block the recorder could not queue in time leaves a hole in the
+        // offsets. Closing it up put every later caption early, by up to 13
+        // minutes, and diarization matches captions to voices by time
+        // (ADR-0029). Silence keeps the chunkers on the capture clock.
+        let start = block.offset.millis();
+        let mut segments = Vec::new();
+        while self.received_to_ms < start {
+            let ms = (start - self.received_to_ms).min(1_000);
+            let frames = (SAMPLE_RATE as u64 * ms / 1_000) as usize;
+            segments.extend(self.process(&vec![0.0; frames * 2]));
+            self.received_to_ms += ms;
+        }
+        segments.extend(self.process(&block.samples));
+        let duration = block.frame_count() as u64 * 1_000 / SAMPLE_RATE as u64;
+        self.received_to_ms = self.received_to_ms.max(start + duration);
+        segments.sort_by_key(|segment| segment.start_ms);
+        segments
+    }
+
+    /// Runs interleaved capture-rate audio through both legs.
+    fn process(&mut self, interleaved: &[f32]) -> Vec<TranscribedSegment> {
+        let (mic, system) = split(interleaved);
         let mut segments = Vec::new();
 
         // Both legs are resampled before either is chunked, because echo
@@ -141,8 +165,6 @@ impl TranscriptionPipeline {
                 segments.push(segment);
             }
         }
-
-        segments.sort_by_key(|segment| segment.start_ms);
         segments
     }
 
@@ -248,11 +270,11 @@ struct Context {
 }
 
 /// Splits an interleaved stereo block into its two mono channels.
-fn split(block: &StereoBlock) -> (Vec<f32>, Vec<f32>) {
-    let frames = block.frame_count();
+fn split(interleaved: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let frames = interleaved.len() / 2;
     let mut mic = Vec::with_capacity(frames);
     let mut system = Vec::with_capacity(frames);
-    for [left, right] in block.samples.as_chunks::<2>().0 {
+    for [left, right] in interleaved.as_chunks::<2>().0 {
         mic.push(*left);
         system.push(*right);
     }
@@ -437,6 +459,38 @@ mod tests {
         assert!(
             channels.contains(&AudioChannel::Mic) && channels.contains(&AudioChannel::System),
             "both legs must produce their own segments, got {channels:?}"
+        );
+    }
+
+    #[test]
+    fn a_dropped_block_does_not_pull_later_captions_earlier() {
+        // The recorder drops a block when transcription falls behind. The
+        // captions after it must still carry their capture time, or
+        // diarization credits them to whoever spoke minutes later.
+        let mut pipeline = TranscriptionPipeline::new(Box::new(FakeTranscriber::with([
+            "before the drop",
+            "after the drop",
+        ])));
+        let at = |ms: u64, mut block: StereoBlock| {
+            block.offset = CaptureOffset(ms);
+            block
+        };
+
+        let mut segments = pipeline.push(&at(0, block(0.3, 0.0, 4_000)));
+        segments.extend(pipeline.push(&at(4_000, block(0.0, 0.0, 1_500))));
+        // 5.5 s to 15.5 s never arrived.
+        segments.extend(pipeline.push(&at(15_500, block(0.3, 0.0, 4_000))));
+        segments.extend(pipeline.push(&at(19_500, block(0.0, 0.0, 1_500))));
+        segments.extend(pipeline.flush());
+
+        let after = segments
+            .iter()
+            .find(|segment| segment.text == "after the drop")
+            .expect("the second utterance is transcribed");
+        assert!(
+            (15_000..=15_500).contains(&after.start_ms),
+            "it was said at 15.5 s, got {} ms",
+            after.start_ms
         );
     }
 

@@ -4025,3 +4025,17 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - One inference run per model.
 **Outcome:** applied
 **Ref:** (bake-off commit), Q356, Q357, Q358, Q359
+
+## Q361 — interactive/live-watch-2026-11 — deviation
+
+**Question:** When the recorder drops a caption block because transcription is behind, what timestamps should the captions after it carry?
+**Options considered:** splice the audio together (the old behaviour) / feed silence for the missing span / stop dropping blocks
+**Chosen:** Feed silence. `TranscriptionPipeline::push` now reads each block's `offset`, and runs a forward hole through both legs as zeros, in 1 s pieces, before the block. Overlapping or repeated offsets add nothing, so callers that stamp every block at zero are unchanged.
+**Decided-by:** agent (Frank chose this bug to fix first)
+**Justification:** The pipeline ignored `offset` and joined the samples, so each dropped block pulled every later caption earlier by its length. Diarization matches captions to voices on the capture clock (ADR-0029), so the shift put later lines against the wrong speaker. Measured on real History: 14 Meetings shifted by about 5.3 to 7 ms per dropped block. Meeting `01a1ec36` (2026-11-17) dropped 136,154 blocks, and its transcript ended 786 s before its audio. The new test reads 15.5 s with the fix and 5.19 s without it. Silence also keeps the resamplers and the echo canceller continuous across the hole. Not dropping blocks would need an unbounded queue, which trades the drop for memory growth during a slow Meeting.
+**Limits:**
+- The audio in the hole is still not transcribed. This fixes the timestamps, not the loss.
+- Silence costs resampling and echo-cancellation work for the span that was dropped. It costs no decode, because the gate stays closed.
+- Meetings already recorded keep their shifted timestamps until they are re-transcribed.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/asr/pipeline.rs`, ADR-0029, `~/EverTranscript-backups/live-watch-20261117/findings.md` finding 10
