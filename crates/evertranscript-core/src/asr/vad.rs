@@ -325,6 +325,16 @@ impl Chunker {
         })
     }
 
+    /// Every chunk this chunker will still emit starts at or after this
+    /// point on its clock.
+    pub fn settled_to_ms(&self) -> u64 {
+        if self.buffer.is_empty() {
+            self.samples_to_ms(self.consumed as usize)
+        } else {
+            self.buffer_start_ms
+        }
+    }
+
     /// Closes whatever is buffered at the end of a Meeting, so the last
     /// sentence is not lost when the Operator hits stop.
     pub fn flush(&mut self) -> Option<SpeechChunk> {

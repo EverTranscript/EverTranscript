@@ -4039,3 +4039,19 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - Meetings already recorded keep their shifted timestamps until they are re-transcribed.
 **Outcome:** applied
 **Ref:** `crates/evertranscript-core/src/asr/pipeline.rs`, ADR-0029, `~/EverTranscript-backups/live-watch-20261117/findings.md` finding 10
+
+## Q362 — interactive/live-watch-2026-11 — deviation
+
+**Question:** The echo canceller lets the far end leak into the mic on speakers. The leak is decoded a second time as the Operator's speech, and diarization then credits the mic lines to remote speakers. What removes those captions?
+**Options considered:** tune or replace the canceller / drop a mic caption whose words the far end said at the same time / leave it to diarization
+**Chosen:** Drop at the caption level in `TranscriptionPipeline`. Each mic caption is held until the system leg has decoded everything that overlaps it (`Chunker::settled_to_ms`). It is then compared with the system captions that start before it ends and end no earlier than 1 s before it starts. If it has at least 3 words and at least 80% of them appear there, it is dropped. Words are lowercase alphanumeric runs; Han and kana count one character as one word. `without_echo_cancellation()` turns this off too, so the speakerphone control test still sees the leak.
+**Decided-by:** agent (Frank asked to fix bug 1)
+**Justification:** Measured on real History, for mic captions of at least 3 words, as deciles of the share of their words found on the system leg in that window. Meeting `01a22dd5` (2026-11-30, on speakers): {0:1, 2:2, 3:2, 4:3, 5:15, 6:21, 7:41, 8:65, 9:37, 10:151}. The Operator was credited for 0 of its 479 mic captions. Meeting `01a1ec36` (2026-11-17) is bimodal: 33 at 0 (the Operator) and 42 at 1.0. Widening the window to ±3 s moved the 1.0 bin only from 151 to 154 and from 42 to 45, so the tight window loses little. Bigram share was tried and spread the echoes across the middle bins, so it separates worse. The canceller stays as the first defence; this catches what it misses without retuning it.
+**Limits:**
+- It drops whole captions. A chunk that mixes echo and Operator speech below 80% stays, with its echo. The 5 to 7 deciles of `01a22dd5` (77 captions) are mostly that and stay.
+- Captions of one or two words ("yeah", "okay") are never dropped.
+- The Operator repeating the far end word for word within the window is dropped.
+- Mic captions now reach the record later, by up to the length of the system chunk still open (at most the 25 s cap).
+- Meetings already recorded keep their echo lines until they are re-transcribed.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/asr/pipeline.rs`, `crates/evertranscript-core/src/asr/vad.rs`, `~/EverTranscript-backups/live-watch-20261117/findings.md` finding 11, Q361

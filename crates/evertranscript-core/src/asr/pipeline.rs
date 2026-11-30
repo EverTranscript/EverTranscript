@@ -35,6 +35,14 @@ pub struct TranscribedSegment {
 /// rather than speech.
 const MIN_CONFIDENCE: f32 = 0.25;
 
+/// A mic caption at least this long whose words the far end said at the
+/// same time, in this share or more, is the far end heard twice. Measured on
+/// two live Meetings (Q362): echoes sit at 1.0, the Operator near 0.
+const ECHO_MIN_WORDS: usize = 3;
+const ECHO_SHARE: f32 = 0.8;
+/// How far before a mic caption a system caption still counts as its source.
+const ECHO_LEAD_MS: u64 = 1_000;
+
 /// Runs capture audio through VAD chunking and transcription.
 pub struct TranscriptionPipeline {
     mic: Chunker,
@@ -65,6 +73,14 @@ pub struct TranscriptionPipeline {
     script: ChineseScript,
     /// Where the audio pushed so far ends on the capture clock.
     received_to_ms: u64,
+    /// Whether mic captions that repeat the far end are dropped.
+    drop_echoes: bool,
+    /// Mic captions waiting until the system leg has decoded everything
+    /// that overlaps them, so they can be compared with it.
+    held_mic: Vec<TranscribedSegment>,
+    /// System captions a held or future mic caption may still overlap:
+    /// start, end and words.
+    recent_system: Vec<(u64, u64, Vec<String>)>,
 }
 
 impl TranscriptionPipeline {
@@ -86,6 +102,9 @@ impl TranscriptionPipeline {
             echo: Some(aec::EchoCanceller::new(WHISPER_RATE)),
             script: ChineseScript::default(),
             received_to_ms: 0,
+            drop_echoes: true,
+            held_mic: Vec::new(),
+            recent_system: Vec::new(),
         }
     }
 
@@ -95,13 +114,15 @@ impl TranscriptionPipeline {
         self
     }
 
-    /// Turns echo cancellation off.
+    /// Turns echo cancellation off: both the canceller and the drop of mic
+    /// captions that repeat the far end.
     ///
     /// Exists so a test can run the same audio both ways: a claim that the
     /// canceller stops the far end being credited to the Operator means
     /// nothing unless the version without it demonstrably fails.
     pub fn without_echo_cancellation(mut self) -> Self {
         self.echo = None;
+        self.drop_echoes = false;
         self
     }
 
@@ -153,7 +174,7 @@ impl TranscriptionPipeline {
         }
         for chunk in self.mic.push(&mic_ready) {
             if let Some(segment) = self.transcribe(AudioChannel::Mic, chunk) {
-                segments.push(segment);
+                self.held_mic.push(segment);
             }
         }
 
@@ -162,10 +183,69 @@ impl TranscriptionPipeline {
         }
         for chunk in self.system.push(&system_ready) {
             if let Some(segment) = self.transcribe(AudioChannel::System, chunk) {
+                self.remember(&segment);
                 segments.push(segment);
             }
         }
+        segments.extend(self.release(self.system.settled_to_ms()));
         segments
+    }
+
+    fn remember(&mut self, system: &TranscribedSegment) {
+        self.recent_system
+            .push((system.start_ms, system.end_ms, words(&system.text)));
+    }
+
+    /// Emits the held mic captions that end by `settled_ms`, the point
+    /// before which the system leg has nothing left to decode, and drops
+    /// those that are the far end heard twice.
+    ///
+    /// The canceller is the first defence, but on a live Meeting it left
+    /// half the mic captions as copies of the far end (Q362), and
+    /// diarization then credited them to remote speakers.
+    fn release(&mut self, settled_ms: u64) -> Vec<TranscribedSegment> {
+        let (ready, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_mic)
+            .into_iter()
+            .partition(|segment| segment.end_ms <= settled_ms);
+        self.held_mic = held;
+        let released = ready
+            .into_iter()
+            .filter(|segment| !self.is_echo(segment))
+            .collect();
+        // Mic captions arrive in order, so none can start before this.
+        let horizon = self
+            .held_mic
+            .iter()
+            .map(|segment| segment.start_ms)
+            .fold(self.mic.settled_to_ms(), u64::min);
+        self.recent_system
+            .retain(|(_, end, _)| end + ECHO_LEAD_MS > horizon);
+        released
+    }
+
+    fn is_echo(&self, mic: &TranscribedSegment) -> bool {
+        let words = words(&mic.text);
+        if !self.drop_echoes || words.len() < ECHO_MIN_WORDS {
+            return false;
+        }
+        let heard: std::collections::HashSet<&str> = self
+            .recent_system
+            .iter()
+            .filter(|(start, end, _)| *start < mic.end_ms && end + ECHO_LEAD_MS > mic.start_ms)
+            .flat_map(|(_, _, words)| words.iter().map(String::as_str))
+            .collect();
+        let shared = words
+            .iter()
+            .filter(|word| heard.contains(word.as_str()))
+            .count();
+        let echo = shared as f32 >= ECHO_SHARE * words.len() as f32;
+        if echo {
+            debug!(
+                text = mic.text,
+                "dropping a mic caption the far end already said"
+            );
+        }
+        echo
     }
 
     /// Transcribes whatever is still buffered. Called when a Meeting stops,
@@ -175,13 +255,15 @@ impl TranscriptionPipeline {
         if let Some(chunk) = self.mic.flush()
             && let Some(segment) = self.transcribe(AudioChannel::Mic, chunk)
         {
-            segments.push(segment);
+            self.held_mic.push(segment);
         }
         if let Some(chunk) = self.system.flush()
             && let Some(segment) = self.transcribe(AudioChannel::System, chunk)
         {
+            self.remember(&segment);
             segments.push(segment);
         }
+        segments.extend(self.release(u64::MAX));
         segments.sort_by_key(|segment| segment.start_ms);
         segments
     }
@@ -267,6 +349,30 @@ struct Context {
     /// The language that text was spoken in, so the prompt can be withdrawn
     /// when the speaker changes language rather than corrupting the decode.
     language: Option<String>,
+}
+
+/// Lowercase words, for comparing two captions. Han, kana and other scripts
+/// written without spaces count one character as one word.
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let unspaced = c >= '\u{2E80}' && c.is_alphanumeric();
+        if (c.is_alphanumeric() || c == '\'') && !unspaced {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if unspaced {
+            words.push(c.to_string());
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
 }
 
 /// Splits an interleaved stereo block into its two mono channels.
@@ -459,6 +565,65 @@ mod tests {
         assert!(
             channels.contains(&AudioChannel::Mic) && channels.contains(&AudioChannel::System),
             "both legs must produce their own segments, got {channels:?}"
+        );
+    }
+
+    #[test]
+    fn the_far_end_heard_twice_is_dropped_from_the_mic() {
+        // On speakers the far end leaks into the mic past the canceller and
+        // is decoded again, as if the Operator had said it (Q362).
+        // Each step is (mic level, system level, ms).
+        let mic_text = |answers: [&'static str; 2], steps: &[(f32, f32, u64)]| {
+            let mut pipeline = TranscriptionPipeline::new(Box::new(FakeTranscriber::with(answers)));
+            let mut segments = Vec::new();
+            for &(mic, system, ms) in steps {
+                segments.extend(pipeline.push(&block(mic, system, ms)));
+            }
+            segments.extend(pipeline.flush());
+            assert!(
+                segments.iter().any(|s| s.channel == AudioChannel::System),
+                "the far end itself is always kept"
+            );
+            segments
+                .into_iter()
+                .filter(|s| s.channel == AudioChannel::Mic)
+                .map(|s| s.text)
+                .collect::<Vec<_>>()
+        };
+        let said = "We ship on Friday.";
+        let together = [(0.3, 0.3, 4_000), (0.0, 0.0, 1_500)];
+        assert_eq!(mic_text([said, said], &together), Vec::<String>::new());
+        assert_eq!(
+            mic_text(
+                [said, said],
+                &[(0.3, 0.3, 4_000), (0.0, 0.3, 3_000), (0.0, 0.0, 1_500)]
+            ),
+            Vec::<String>::new(),
+            "the mic caption waits while the far end is still talking"
+        );
+        assert_eq!(
+            mic_text(["I disagree with that.", said], &together),
+            ["I disagree with that."],
+            "the Operator talking over the far end is kept"
+        );
+        let apart = [
+            (0.3, 0.0, 4_000),
+            (0.0, 0.0, 1_500),
+            (0.0, 0.3, 4_000),
+            (0.0, 0.0, 1_500),
+        ];
+        assert_eq!(
+            mic_text([said, said], &apart),
+            [said],
+            "the Operator saying it first, and the far end repeating it, is kept"
+        );
+    }
+
+    #[test]
+    fn words_split_unspaced_scripts_per_character() {
+        assert_eq!(
+            words("We'll ship 下周, OK?"),
+            ["we'll", "ship", "下", "周", "ok"]
         );
     }
 
