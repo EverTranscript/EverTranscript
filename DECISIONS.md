@@ -4055,3 +4055,18 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - Meetings already recorded keep their echo lines until they are re-transcribed.
 **Outcome:** applied
 **Ref:** `crates/evertranscript-core/src/asr/pipeline.rs`, `crates/evertranscript-core/src/asr/vad.rs`, `~/EverTranscript-backups/live-watch-20261117/findings.md` finding 11, Q361
+
+## Q363 — interactive/live-watch-2026-11 — deviation
+
+**Question:** The macOS tap notes "system audio is being played but arrives as silence" after 15 s of zeros while output runs. On Meeting `01a22ffb` (2026-11-30, Teams) that happened in the first 18 s, and the far end was then captured for 38 minutes: 151 system captions, longest gap 73 s. The note still reached the record and told the Operator to grant a permission they had. How should a disproved note be handled?
+**Options considered:** raise `SILENCE_PROVES_REFUSAL_MS` / report from `TapCapture::stop` only if the tap never heard audio / withdraw the note in the recorder when the noted leg later delivers a non-zero sample
+**Chosen:** Withdraw in the recorder. A `NoteLeg` is held apart from the other degraded reasons until capture stops. A frame with any non-zero sample on that leg drops its notes. What remains joins `degraded` after `source.stop()`.
+**Decided-by:** agent (Frank asked to fix bug 7)
+**Justification:** A refused grant delivers zeros for the whole Meeting, so one real sample disproves it. Q9 already rejected a higher threshold ("only moves the accusation later"). Reporting at stop would need the recorder to drain events after `source.stop()`, which it does not do, and it would change `check.rs`, which reads the note within its short probe. The recorder sees every frame already, and `Degraded` has one producer, the silence check, so the withdrawal rule matches the only claim a note makes today. Measured: the system channel of `01a22ffb` is below −90 dB from 0 to 18.2 s and carries speech after.
+**Limits:**
+- The note is still sent at 15 s; only the record changes. Nothing shows it live today, so nothing is lost.
+- A future `Degraded` reason that real audio does not disprove would be withdrawn wrongly. Revisit this if a second producer appears.
+- Meetings already recorded keep their false note.
+- The check costs a scan of each frame on a noted leg, and only while a note is pending.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/audio/recorder.rs`, `crates/evertranscript-core/src/audio/system/macos.rs`, Q9

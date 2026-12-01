@@ -140,6 +140,9 @@ async fn run(
     let mut joiner = Joiner::new();
     let mut policy = ChurnPolicy::default();
     let mut degraded = Vec::new();
+    // Notes a leg sent about itself, kept apart until the Meeting ends so
+    // real audio on that leg can still withdraw them.
+    let mut noted: Vec<(AudioChannel, String)> = Vec::new();
     let mut transcribed = 0usize;
 
     // **A leg that starts and then delivers nothing.** Every failure this
@@ -271,11 +274,21 @@ async fn run(
                     ?channel,
                     reason, "capture leg is degraded; it stays attached"
                 );
-                degraded.push(format!("{}: {reason}", channel_name(channel)));
+                noted.push((channel, reason));
             }
         }
 
         if let CaptureEvent::Frame(frame) = &event {
+            // A note says the leg delivers only silence. Teams runs its
+            // output for the first seconds of a call before anyone speaks,
+            // which proved "refused" to the tap; one real sample later
+            // proves the grant (Q363).
+            if noted.iter().any(|(channel, _)| *channel == frame.channel)
+                && frame.samples.iter().any(|sample| *sample != 0.0)
+            {
+                info!(channel = ?frame.channel, "the leg delivered real audio; its note is withdrawn");
+                noted.retain(|(channel, _)| *channel != frame.channel);
+            }
             delivered[leg_index(frame.channel)] = true;
             joiner.push(frame);
         }
@@ -292,6 +305,11 @@ async fn run(
     }
 
     source.stop();
+    degraded.extend(
+        noted
+            .into_iter()
+            .map(|(channel, reason)| format!("{}: {reason}", channel_name(channel))),
+    );
     if let Some(block) = joiner.flush() {
         if let Err(error) = sink.write(&block).await {
             warn!(%error, "writing the final audio block failed");
@@ -498,7 +516,9 @@ mod tests {
             Step::audio(AudioChannel::System, 200, 0.0),
             Step::degraded(AudioChannel::System, "arrives as silence"),
             // Everything below here would be lost if the note ended the leg.
-            Step::audio(AudioChannel::System, 400, -0.4),
+            // Still silent, as a refused grant stays: real audio would
+            // withdraw the note.
+            Step::audio(AudioChannel::System, 400, 0.0),
             Step::audio(AudioChannel::Mic, 600, 0.4),
         ]);
         let recorder = Recorder::start_without_transcription(
@@ -527,6 +547,35 @@ mod tests {
         assert!(
             outcome.audio_path.is_some_and(|path| path.exists()),
             "a degraded leg still produces a file"
+        );
+    }
+
+    #[tokio::test]
+    async fn real_audio_after_a_silence_note_withdraws_it() {
+        // Meeting 01a22ffb: Teams played zeros for 18 s before anyone spoke,
+        // the tap noted a refused grant, and the far end was then captured
+        // for 38 minutes under a note telling the Operator to grant it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (source, delivered) = FixtureSource::with_completion(vec![
+            Step::audio(AudioChannel::System, 200, 0.0),
+            Step::degraded(AudioChannel::System, "arrives as silence"),
+            Step::audio(AudioChannel::Mic, 400, 0.4),
+            Step::audio(AudioChannel::System, 400, -0.4),
+        ]);
+        let recorder = Recorder::start_without_transcription(
+            Box::new(source),
+            dir.path().to_path_buf(),
+            "withdrawn1".to_string(),
+        )
+        .expect("start");
+
+        delivered.await.expect("the script should finish");
+        let outcome = recorder.finish().await;
+
+        assert!(
+            outcome.degraded.is_empty(),
+            "real audio disproves the note, got {:?}",
+            outcome.degraded
         );
     }
 
