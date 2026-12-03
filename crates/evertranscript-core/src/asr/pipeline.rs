@@ -353,7 +353,7 @@ struct Context {
 
 /// Lowercase words, for comparing two captions. Han, kana and other scripts
 /// written without spaces count one character as one word.
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     for c in text.chars().flat_map(char::to_lowercase) {

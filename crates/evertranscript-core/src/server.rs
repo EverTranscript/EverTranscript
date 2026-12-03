@@ -2502,6 +2502,12 @@ impl Core {
                 // re-attaching moves segments and they have to exist first.
                 let operator_id =
                     Self::attach_operator(&transaction, &found, &assigned, &meeting_id)?;
+                // After every attribution, the Operator's included: echo is
+                // judged on who each voice turned out to be.
+                let echoes = crate::store::speakers::mark_echoes(&transaction, &meeting_id)?;
+                if echoes > 0 {
+                    tracing::info!(echoes, "hid mic segments that were the far end's echo");
+                }
 
                 // The other half of "a re-run replaces the run" (`persist`
                 // did the first): the Speakers the previous run of this
@@ -6593,6 +6599,104 @@ mod tests {
         assert!(
             core.diarization.lock().await.is_none(),
             "nor was a job claimed"
+        );
+    }
+
+    /// A diarized Meeting marks the far end's echo on the mic and hides it.
+    #[tokio::test]
+    async fn diarization_hides_the_far_end_echoed_on_the_mic() {
+        use crate::diarize::Cancel;
+        use crate::diarize::Diarization;
+        use crate::diarize::Embedding;
+        use crate::diarize::Turn;
+        use crate::store::diarize_queue::Priority;
+        use evertranscript_protocol::AudioChannel;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let core = Core::with_history_dir_acknowledged(dir.path().join("History")).expect("core");
+        core.store
+            .write(|connection| {
+                connection.execute(
+                    "INSERT INTO meetings (id, started_at, created_at, updated_at, audio_path)
+                     VALUES ('m1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                             '2026-01-01T00:00:00Z', 'm1.wav')",
+                    [],
+                )?;
+                connection.execute(
+                    "INSERT INTO transcript_segments (id, meeting_id, sequence, channel,
+                     start_ms, end_ms, text) VALUES
+                     ('far', 'm1', 0, 'system', 0, 11000, 'it is just one dot so the teacher waits'),
+                     ('echo', 'm1', 1, 'mic', 4000, 6000, 'so the teacher')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("meeting");
+        core.enqueue_diarization("m1", Priority::Back)
+            .await
+            .expect("queue");
+
+        // One voice on both channels: the far end, and its echo in the room.
+        let turns = vec![
+            Turn::new(AudioChannel::System, 0, 12_000, 0),
+            Turn::new(AudioChannel::Mic, 4_000, 6_000, 0),
+        ];
+        let ran: RunResult = Ok(Ran {
+            result: Ok(Diarization {
+                turns: turns.clone(),
+                embeddings: [(
+                    turns[0].cluster,
+                    Embedding::new(
+                        vec![1.0, 0.0],
+                        crate::diarize::live::EMBEDDING_MODEL,
+                        crate::diarize::live::EMBEDDING_MODEL_VERSION,
+                        12_000,
+                    ),
+                )]
+                .into_iter()
+                .collect(),
+            }),
+            rebuilt: Vec::new(),
+            prepared: None,
+        });
+        let outcome = core
+            .finish_run(
+                "m1",
+                ran,
+                &Cancel::new(),
+                &Arc::new(AtomicBool::new(false)),
+                None,
+            )
+            .await
+            .expect("finish");
+        assert!(
+            matches!(outcome, DiarizeOutcome::Wrote(_)),
+            "got {outcome:?}"
+        );
+
+        let (attribution, shown) = core
+            .store
+            .read(|connection| {
+                let attribution: Option<String> = connection.query_row(
+                    "SELECT attribution FROM transcript_segments WHERE id = 'echo'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let shown = crate::store::meetings::segments(connection, "m1")?
+                    .into_iter()
+                    .map(|segment| segment.id)
+                    .collect::<Vec<_>>();
+                Ok((attribution, shown))
+            })
+            .await
+            .expect("read");
+        assert_eq!(attribution.as_deref(), Some("echo"));
+        assert_eq!(
+            shown,
+            ["far"],
+            "the echo stays in the record but not in the view"
         );
     }
 

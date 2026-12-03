@@ -4070,3 +4070,21 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - The check costs a scan of each frame on a noted leg, and only while a note is pending.
 **Outcome:** applied
 **Ref:** `crates/evertranscript-core/src/audio/recorder.rs`, `crates/evertranscript-core/src/audio/system/macos.rs`, Q9
+
+## Q364 — interactive/live-watch-2026-12 — deviation
+
+**Question:** On speakers, mic captions that are the far end's muffled echo, decoded into different words, pass the caption-level drop (Q362). Diarization then credits them to the remote voice: 86 mic captions on Meeting `01a23d9a` (2026-12-03) went to Ming Chen, and the Operator got none. How should they be removed?
+**Options considered:** delete them after diarization / mark them and hide them from every view / an acoustic test before transcription (mic loudness following the system channel)
+**Chosen:** Mark and hide. After diarization writes its attributions and attaches the Operator, `store::speakers::mark_echoes` sets `attribution = 'echo'` on each mic segment whose Speaker, not the Operator, speaks on the system channel over the same span or up to 1 s before it, when the segment has fewer than 3 words or at least 30% of its words appear in those system segments. A Meeting with `mic_isolated = 1` is skipped. `store::meetings::segments` hides echo segments unless an Operator correction exists on them. ADR-0009 is amended.
+**Decided-by:** agent (Frank approved building "option 1" and left the mechanics open)
+**Justification:** ADR-0009 forbids excising Transcript words, so a post-meeting delete is out; Q362 may drop because it acts before a caption enters the record. Hiding in the one reader covers the Client, the CLI, the Mirror and the Summary at once, which is why that reader exists. A voice cannot be on the call and in the room at once, so a same-voice overlap is the evidence; a second person in the room is never on the system channel. The word test was added after reading the candidates: on four Meetings, run on a copy of History, same-voice alone would mark 86, 127, 7 and 134 mic segments, and on `01a22ffb` some of those were likely the Operator replying over the far end (for example `我可能跟你的视角接近一点我这么理解`, 0% shared words). With the word test the counts are 86/0 kept on `01a23d9a`, 125/2 on `01a22dd5`, 3/4 on `01a22ffb` and 122/12 on `01a1ec36`. The acoustic test stays open as the live-caption complement.
+**Limits:**
+- It runs only after diarization, so live captions still show the echo during the Meeting.
+- Short same-voice lines ("Yeah.", "Grazie.") are hidden whoever said them; a short Operator backchannel credited to the far end is lost from view.
+- An Operator reply that shares 30% or more of its words with the far end is hidden.
+- Echo that diarization credits to nobody, or to the Operator, is untouched. On `01a23d9a`, 210 mic captions had no Speaker.
+- `mic_isolated` was 0 on all four Meetings checked, so the headphone gate has not yet skipped a real Meeting.
+- The search index and the Registry's appearance counts still include echo rows.
+- Past Meetings change only when re-diarized.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/store/speakers.rs`, `crates/evertranscript-core/src/store/meetings.rs`, `crates/evertranscript-core/src/server.rs`, ADR-0009, ADR-0029, Q362

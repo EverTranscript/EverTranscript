@@ -42,6 +42,10 @@ pub enum Attribution {
     Channel,
     /// The Operator said so. Outranks everything above it.
     Operator,
+    /// A mic segment in the voice of someone speaking on the system channel
+    /// at the same time: the far end coming back through the speakers.
+    /// Kept in the record, hidden from every view (Q364).
+    Echo,
 }
 
 impl Attribution {
@@ -51,6 +55,7 @@ impl Attribution {
             Self::Clustered => "clustered",
             Self::Channel => "channel",
             Self::Operator => "operator",
+            Self::Echo => "echo",
         }
     }
 
@@ -60,6 +65,7 @@ impl Attribution {
             "clustered" => Some(Self::Clustered),
             "channel" => Some(Self::Channel),
             "operator" => Some(Self::Operator),
+            "echo" => Some(Self::Echo),
             _ => None,
         }
     }
@@ -1096,6 +1102,65 @@ pub fn attribute_segment(
     Ok(())
 }
 
+/// Marks as [`Attribution::Echo`] the mic segments of a Meeting that are the
+/// far end coming back through the speakers. Run after attribution.
+///
+/// A mic segment is echo when its Speaker, not the Operator, is speaking on
+/// the system channel over the same span or up to `ECHO_LEAD_MS` before it,
+/// and either it is under `ECHO_MIN_WORDS` words or at least `ECHO_SHARE` of
+/// its words are in those system segments. On Meeting `01a23d9a`, on
+/// speakers, diarization matched 86 mic segments to a remote voice after the
+/// caption-level drop (Q362); all 86 meet this. The word test spares the
+/// Operator talking over someone and mis-credited to them: on `01a22ffb`
+/// such replies share no words with the far end (Q364). A second person in
+/// the room is never on the system channel and is untouched, and a Meeting
+/// on headphones throughout has no echo path at all.
+pub fn mark_echoes(connection: &Connection, meeting_id: &str) -> Result<usize> {
+    const ECHO_LEAD_MS: i64 = 1_000;
+    const ECHO_MIN_WORDS: usize = 3;
+    const ECHO_SHARE: f32 = 0.3;
+    if super::meetings::mic_isolated(connection, meeting_id)? == Some(true) {
+        return Ok(0);
+    }
+    let mut statement = connection.prepare(
+        "SELECT mic.id, mic.text, group_concat(sys.text, ' ')
+           FROM transcript_segments mic
+           JOIN transcript_segments sys
+             ON sys.meeting_id = mic.meeting_id AND sys.channel = 'system'
+            AND sys.speaker_id = mic.speaker_id
+            AND sys.start_ms < mic.end_ms AND sys.end_ms > mic.start_ms - ?2
+          WHERE mic.meeting_id = ?1 AND mic.channel = 'mic'
+            AND mic.speaker_id NOT IN (SELECT id FROM speakers WHERE is_operator = 1)
+          GROUP BY mic.id",
+    )?;
+    let echoes = statement
+        .query_map(params![meeting_id, ECHO_LEAD_MS], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(_, mic, far)| {
+            let words = crate::asr::pipeline::words(mic);
+            let heard: std::collections::HashSet<String> =
+                crate::asr::pipeline::words(far).into_iter().collect();
+            let shared = words.iter().filter(|word| heard.contains(*word)).count();
+            words.len() < ECHO_MIN_WORDS || shared as f32 >= ECHO_SHARE * words.len() as f32
+        })
+        .map(|(id, _, _)| id)
+        .collect::<Vec<_>>();
+    for id in &echoes {
+        connection.execute(
+            "UPDATE transcript_segments SET attribution = ?2 WHERE id = ?1",
+            params![id, Attribution::Echo.as_str()],
+        )?;
+    }
+    Ok(echoes.len())
+}
+
 /// How many Meetings a Speaker has been heard in, when the voice was first
 /// captured, which Meeting captured it, and when it was last heard — the
 /// facts the Registry shows beside a name (ticket 08).
@@ -1308,6 +1373,85 @@ fn decode(bytes: &[u8]) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::store::meetings;
+
+    #[test]
+    fn the_far_end_on_the_mic_is_marked_echo_and_hidden() {
+        use evertranscript_protocol::AudioChannel;
+        let connection = db();
+        let meeting = meetings::start(&connection, None, None).expect("meeting");
+        let far = create(&connection, false).expect("far end");
+        let room = create(&connection, false).expect("someone in the room");
+        let add = |channel, start, end, text: &str, speaker: &Speaker| {
+            let segment =
+                meetings::append_segment(&connection, &meeting.id, channel, start, end, text)
+                    .expect("segment");
+            attribute_segment(
+                &connection,
+                &segment.id,
+                Some(&speaker.id),
+                Attribution::Clustered,
+            )
+            .expect("attribute");
+            segment.id
+        };
+        add(
+            AudioChannel::System,
+            0,
+            4_000,
+            "it is just one dot so the teacher waits",
+            &far,
+        );
+        let echo = add(AudioChannel::Mic, 4_500, 6_000, "so the teacher", &far);
+        add(
+            AudioChannel::Mic,
+            500,
+            2_500,
+            "I see it differently myself",
+            &far,
+        );
+        add(AudioChannel::Mic, 2_500, 3_000, "yeah", &far);
+        add(AudioChannel::Mic, 1_000, 3_000, "okay", &room);
+        add(
+            AudioChannel::Mic,
+            20_000,
+            22_000,
+            "the far end is silent here",
+            &far,
+        );
+
+        meetings::set_mic_isolated(&connection, &meeting.id, true).expect("headphones");
+        assert_eq!(
+            mark_echoes(&connection, &meeting.id).expect("mark"),
+            0,
+            "on headphones throughout, nothing reaches the mic to echo"
+        );
+        meetings::set_mic_isolated(&connection, &meeting.id, false).expect("speakers");
+        assert_eq!(mark_echoes(&connection, &meeting.id).expect("mark"), 2);
+        let shown = |connection: &Connection| {
+            meetings::segments(connection, &meeting.id)
+                .expect("segments")
+                .into_iter()
+                .map(|segment| segment.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&connection),
+            [
+                "it is just one dot so the teacher waits",
+                "I see it differently myself",
+                "okay",
+                "the far end is silent here"
+            ],
+            "the far end's words and a short backchannel in its voice are hidden; \
+             a reply that shares none of its words is not"
+        );
+
+        correct_attribution(&connection, &echo, &room.id).expect("correct");
+        assert!(
+            shown(&connection).contains(&"so the teacher".to_string()),
+            "an Operator correction outranks the machine's echo verdict"
+        );
+    }
 
     fn db() -> Connection {
         let mut connection = Connection::open_in_memory().expect("open");

@@ -465,6 +465,11 @@ pub fn segments(connection: &Connection, meeting_id: &str) -> Result<Vec<Transcr
                 END
            FROM transcript_segments segment
           WHERE segment.meeting_id = ?1
+            -- The far end heard twice is kept but not shown, unless the
+            -- Operator corrected it (Q364, ADR-0009 as amended).
+            AND (segment.attribution IS NOT 'echo'
+                 OR EXISTS (SELECT 1 FROM attribution_hints hint
+                             WHERE hint.segment_id = segment.id))
           ORDER BY segment.sequence",
     )?;
     let segments = statement
