@@ -352,7 +352,7 @@ fn main() -> Result<()> {
 fn run_daemon_owning_the_main_thread(runtime: tokio::runtime::Runtime) -> Result<()> {
     use evertranscript_core::tray;
 
-    init_tracing();
+    init_daemon_tracing();
     let shutdown = CancellationToken::new();
     let signal_shutdown = shutdown.clone();
     runtime.spawn(async move {
@@ -1073,12 +1073,38 @@ fn format_uptime(seconds: u64) -> String {
 }
 
 fn init_tracing() {
+    init_tracing_to(None);
+}
+
+/// The daemon also writes to its log file: every launch path discards stderr.
+fn init_daemon_tracing() {
+    let path = evertranscript_core::paths::log_path();
+    match evertranscript_core::paths::open_log(&path, evertranscript_core::paths::LOG_ROTATE_BYTES)
+    {
+        Ok(file) => init_tracing_to(Some(file)),
+        Err(err) => {
+            init_tracing_to(None);
+            tracing::warn!(%err, path = %path.display(), "the Core log could not be opened");
+        }
+    }
+}
+
+fn init_tracing_to(file: Option<std::fs::File>) {
     use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
     let filter = EnvFilter::try_from_env("EVERTRANSCRIPT_LOG")
         .unwrap_or_else(|_| EnvFilter::new("evertranscript=info,evertranscript_core=info"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
+    let file_layer = file.map(|file| {
+        tracing_subscriber::fmt::layer()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(std::sync::Arc::new(file))
+    });
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_target(false))
+        .with(file_layer)
         .init();
 }
 

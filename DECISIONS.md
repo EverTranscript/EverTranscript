@@ -4088,3 +4088,17 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - Past Meetings change only when re-diarized.
 **Outcome:** applied
 **Ref:** `crates/evertranscript-core/src/store/speakers.rs`, `crates/evertranscript-core/src/store/meetings.rs`, `crates/evertranscript-core/src/server.rs`, ADR-0009, ADR-0029, Q362
+
+## Q365 — interactive/live-watch-2026-12 — tradeoff
+
+**Question:** The Core's `tracing` output went nowhere. The Client spawns it with `stdio: "ignore"`, and the LaunchAgent plist has no `StandardOutPath` or `StandardErrorPath`. In four live watches (2026-11-30 to 2026-12-03) every Core warning and the Q362 echo-drop lines were lost; only the database and the macOS unified log were left. Where should the log go?
+**Options considered:** give the LaunchAgent and the Client spawn a log path / have the daemon write its own file / use `tracing-appender` for rolling files
+**Chosen:** The daemon writes its own file. `paths::log_path()` is `<app support>/logs/core.log`. `paths::open_log` creates the folder, moves a log larger than 20 MiB to `core.log.1` at start (one old file kept), and appends. `init_daemon_tracing` adds a file layer (no ANSI) beside the stderr layer. Only `daemon` writes it; other commands are unchanged. If the file cannot be opened, the Core logs a warning to stderr and runs on.
+**Decided-by:** agent (Frank said "go" on the list that put bug 4 first)
+**Justification:** There are at least three launch paths (Client spawn, LaunchAgent, Windows start-up, a terminal), and redirecting each one leaves the next new path silent. Writing from the Core covers all of them with one change. `paths.rs` already documents app support as the home for "models, caches, logs", so logs stay out of the portable History folder. `tracing-subscriber` already has the layers needed, so no new dependency. Checked: a scratch daemon started with stdout and stderr to `/dev/null` wrote its start-up lines to `logs/core.log`. No `info!`, `warn!` or `error!` call in the Core logs transcript text, so the default level keeps captions out of the file.
+**Limits:**
+- Rotation happens only at start. A single long run can pass 20 MiB. Upgrade to size-based rotation in the writer if a log grows without limit.
+- `EVERTRANSCRIPT_LOG=debug` writes the Q362 echo-drop lines, which do contain caption words.
+- Logs written before this build are gone.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/paths.rs`, `crates/evertranscript/src/main.rs`, `clients/electron/src/main/index.ts`

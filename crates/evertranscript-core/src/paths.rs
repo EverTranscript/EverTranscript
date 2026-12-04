@@ -78,6 +78,36 @@ pub fn models_dir() -> PathBuf {
     app_support_dir().join("models")
 }
 
+/// The Core's own log, beside its models (re-creatable, never in History).
+pub fn log_path() -> PathBuf {
+    app_support_dir().join("logs").join("core.log")
+}
+
+/// The largest log a start keeps appending to; past it, the start moves it to
+/// `core.log.1` (replacing the older one) and begins a fresh file.
+pub const LOG_ROTATE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Opens the Core's log for appending, rotating it first if it is too large.
+///
+/// Every launch path — the Client's spawn, the LaunchAgent, a terminal —
+/// discarded stdout and stderr, so a Meeting's warnings were lost the moment
+/// they were written. Writing the file from the Core covers them all.
+///
+/// shortcut: rotates only at start, so one very long run can pass the cap;
+/// upgrade to size-based rotation in the writer if a log ever grows unbounded.
+pub fn open_log(path: &Path, rotate_bytes: u64) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > rotate_bytes) {
+        std::fs::rename(path, path.with_extension("log.1"))?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
 /// Runtime directory for the socket and startup lock.
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(RUNTIME_DIR_ENV) {
@@ -212,6 +242,25 @@ fn set_hidden(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_appends_until_it_is_too_large_then_starts_fresh() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs").join("core.log");
+
+        writeln!(open_log(&path, 10).unwrap(), "first").unwrap();
+        writeln!(open_log(&path, 10).unwrap(), "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+
+        // 13 bytes is past the 10-byte cap, so this start rotates.
+        writeln!(open_log(&path, 10).unwrap(), "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\n");
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("log.1")).unwrap(),
+            "first\nsecond\n"
+        );
+    }
 
     #[test]
     fn a_named_runtime_directory_gives_windows_its_own_pipe() {
