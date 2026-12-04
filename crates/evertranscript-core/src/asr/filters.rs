@@ -45,6 +45,23 @@ const KNOWN_INVENTIONS: &[&str] = &[
     "谢谢观看",
     "谢谢大家",
     "明镜与点点栏目",
+    // Other languages — the same "thank you" sign-off, decoded from room
+    // noise on the mic. Counted in the real History on 2026-12-04: 539 mic
+    // captions across 83 of 108 Meetings, all in English or Chinese
+    // meetings (Gracias 288, Obrigado 90, Vielen Dank 78, Merci 35, ...).
+    // Whole-caption matches only, so "Okay, danke." is still kept.
+    "gracias",
+    "obrigado",
+    "obrigada",
+    "vielen dank",
+    "danke",
+    "merci",
+    "grazie",
+    "dziękuję",
+    "terima kasih",
+    "감사합니다",
+    // Written as `clean` judges it, after its Simplified conversion (視 → 视).
+    "ご视聴ありがとうございました",
 ];
 
 /// Fraction of a result that may be repetition before the whole thing is
@@ -326,6 +343,26 @@ mod tests {
                 clean(invention, SIMPLIFIED).is_none(),
                 "{invention:?} must never reach the record"
             );
+        }
+    }
+
+    #[test]
+    fn a_thank_you_in_another_language_is_an_invention_only_alone() {
+        // As decoded on the real mic channel, Traditional kanji included.
+        for invention in [
+            "Gracias.",
+            "¡Gracias!",
+            "Obrigado.",
+            "Vielen Dank.",
+            "Merci.",
+            "감사합니다.",
+            "ご視聴ありがとうございました",
+        ] {
+            assert!(clean(invention, SIMPLIFIED).is_none(), "{invention:?}");
+        }
+        // Inside a sentence it is someone speaking, and stays.
+        for speech in ["Okay, danke.", "Gracias por la demo, Frank."] {
+            assert_eq!(clean(speech, SIMPLIFIED).as_deref(), Some(speech));
         }
     }
 

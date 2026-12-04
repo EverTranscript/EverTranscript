@@ -4102,3 +4102,18 @@ The DER bar needed at least 2.0 points under 24.6, and the best eligible candida
 - Logs written before this build are gone.
 **Outcome:** applied
 **Ref:** `crates/evertranscript-core/src/paths.rs`, `crates/evertranscript/src/main.rs`, `clients/electron/src/main/index.ts`
+
+## Q366 — interactive/live-watch-2026-12 — tradeoff
+
+**Question:** The mic channel records short captions in languages nobody in the Meeting speaks, decoded from room noise: `Gracias.`, `Obrigado.`, `Vielen Dank.`, `감사합니다.`, Icelandic and German sentences. Every speakerphone Meeting in the 2026-11-30 to 2026-12-03 live watches had them. How should they be stopped?
+**Options considered:** drop a short caption whose detected language is not established in the Meeting / extend `KNOWN_INVENTIONS` with the foreign "thank you" sign-offs / both
+**Chosen:** Extend `KNOWN_INVENTIONS` with gracias, obrigado, obrigada, vielen dank, danke, merci, grazie, dziękuję, terima kasih, 감사합니다 and ご视聴ありがとうございました (whole-caption matches, as for the English list). Raise the engine's per-chunk "transcribed a chunk" line from `debug` to `info`, so the Core log (Q365) records the language whisper detected for each chunk. Defer the language rule until that log has data.
+**Decided-by:** agent (Frank said "go" on the list that put bug 5 second)
+**Justification:** Counted in the real History: these whole captions occur 552 times, 539 on the mic channel, in 83 of 108 Meetings. All the Meetings are English or Chinese, so these are inventions. The language rule needs the language whisper detected from the audio, which the database does not keep. A text detector is no stand-in: run on `01a23e78`, `lingua` called `Yeah.` Maori and `Yes.` Tsonga, so a rule tuned on it would drop real short replies, and in an immutable record (ADR-0009) a wrong drop is permanent. The info line has no text, only length, confidence, language and timing, at about one line per caption.
+**Limits:**
+- A real Spanish, German or Korean speaker who says only "Gracias." or "감사합니다." loses that caption.
+- Longer inventions in other languages (the Icelandic and German sentences) still reach the record.
+- Past Meetings keep their inventions.
+- The language rule is not built; it waits for a Meeting recorded on this build.
+**Outcome:** applied
+**Ref:** `crates/evertranscript-core/src/asr/filters.rs`, `crates/evertranscript-core/src/asr/whisper.rs`, Q365, ADR-0009

@@ -12,7 +12,6 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
-use tracing::debug;
 use tracing::info;
 use whisper_rs::FullParams;
 use whisper_rs::SamplingStrategy;
@@ -213,7 +212,10 @@ impl Transcriber for WhisperEngine {
         // the words do not, which is what the pipeline uses it for.
         let language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
-        debug!(
+        // At info, without the text, so the Core log (Q365) records which
+        // language each chunk was heard in: the evidence a rule against
+        // inventions in a language nobody in the Meeting speaks would need.
+        info!(
             chars = text.len(),
             confidence,
             language = language.as_deref().unwrap_or("?"),
