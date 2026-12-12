@@ -364,6 +364,8 @@ function load(target: BrowserWindow, view?: string): void {
 }
 
 function createWindow(): void {
+  // Back in the Dock while there is a window, after a close took it out.
+  if (DARWIN) void app.dock?.show();
   window = new BrowserWindow({
     width: 1100,
     height: 760,
@@ -870,7 +872,10 @@ void app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
   // Quitting the Client must never stop the Core: it is a separate process
-  // and keeps recording. On macOS the app stays resident as usual.
+  // and keeps recording, with its own menu bar item. On macOS the Client
+  // stays resident but leaves the Dock, so a closed window leaves only that
+  // menu bar item; opening the app again brings both back (`activate`).
   forgetClient();
-  if (process.platform !== "darwin") app.quit();
+  if (DARWIN) app.dock?.hide();
+  else app.quit();
 });
