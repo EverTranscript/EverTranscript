@@ -2,7 +2,7 @@
 //!
 //! Deliberately thin. Everything that decides *what* to show lives in the
 //! parent module, where it can be tested; this renders a [`TrayView`],
-//! forwards two clicks, and gets out of the way.
+//! forwards three clicks, and gets out of the way.
 //!
 //! Two things worth knowing before reading:
 //!
@@ -17,6 +17,8 @@
 //!   the signal, and it is checked before AppKit is touched.
 
 use std::cell::RefCell;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use objc2::AllocAnyThread;
@@ -45,6 +47,7 @@ use objc2_foundation::NSString;
 use objc2_foundation::NSTimer;
 use objc2_foundation::ns_string;
 use tracing::info;
+use tracing::warn;
 
 use super::TrayController;
 use super::TrayIndicator;
@@ -147,6 +150,12 @@ define_class!(
             self.render(&view);
         }
 
+        /// Brings the Client's window back, launching the Client if needed.
+        #[unsafe(method(openClient:))]
+        fn open_client(&self, _sender: Option<&AnyObject>) {
+            open_client();
+        }
+
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             self.ivars().controller.quit();
@@ -196,6 +205,42 @@ impl Tray {
         }
         *ivars.rendered.borrow_mut() = Some(view.clone());
     }
+}
+
+/// The Client's bundle id (`appId` in `clients/electron/package.json`).
+const CLIENT_BUNDLE_ID: &str = "com.evertranscript.client";
+
+/// The `.app` this Core ships inside, at `<bundle>/Contents/Resources/`.
+fn client_bundle(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors()
+        .find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+        .map(Path::to_path_buf)
+}
+
+/// Opens the Client through LaunchServices.
+///
+/// On a running Client this is a reopen, which the Client turns into its
+/// window and its Dock icon after a close took both away; on a stopped one it
+/// is a launch. The Core's own bundle comes first, so a second copy of the app
+/// elsewhere on disk is never the one opened. A Core outside any bundle (run
+/// from `target/`) falls back to the bundle id.
+fn open_client() {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    match std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(client_bundle)
+    {
+        Some(bundle) => command.arg(bundle),
+        None => command.args(["-b", CLIENT_BUNDLE_ID]),
+    };
+    // Waited for off the main thread: the run loop must not stall on
+    // LaunchServices, and an unwaited child would linger as a zombie.
+    std::thread::spawn(move || match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => warn!(%status, "could not open the EverTranscript window"),
+        Err(err) => warn!(%err, "could not open the EverTranscript window"),
+    });
 }
 
 /// Leaves `NSApplication::run`, so the daemon can finish shutting down.
@@ -286,6 +331,16 @@ pub fn run(controller: Arc<TrayController>) -> Result<(), Unavailable> {
         quit.setTarget(Some(&tray));
         quit.setAction(Some(objc2::sel!(quit:)));
 
+        let open = NSMenuItem::new(mtm);
+        open.setTitle(ns_string!("Open EverTranscript"));
+        open.setKeyEquivalent(ns_string!("o"));
+        open.setTarget(Some(&tray));
+        open.setAction(Some(objc2::sel!(openClient:)));
+
+        // First: with the window closed, the Client is not in the Dock, and
+        // this is the way back to it.
+        menu.addItem(&open);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&status_line);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&action_item);
@@ -319,8 +374,27 @@ pub fn run(controller: Arc<TrayController>) -> Result<(), Unavailable> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::GLYPH_POINTS;
     use super::Glyphs;
+    use super::client_bundle;
+
+    #[test]
+    fn the_core_finds_the_app_it_ships_in() {
+        assert_eq!(
+            client_bundle(Path::new(
+                "/Applications/EverTranscript.app/Contents/Resources/evertranscript"
+            ))
+            .as_deref(),
+            Some(Path::new("/Applications/EverTranscript.app"))
+        );
+        // A Core built in a checkout has no bundle; the bundle id is used.
+        assert_eq!(
+            client_bundle(Path::new("/Users/x/repo/target/release/evertranscript")),
+            None
+        );
+    }
 
     #[test]
     fn the_gui_session_check_answers_without_touching_appkit() {
