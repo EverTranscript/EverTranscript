@@ -79,8 +79,21 @@ pub fn models_dir() -> PathBuf {
 }
 
 /// The Core's own log, beside its models (re-creatable, never in History).
+///
+/// A sibling of the runtime directory — `<app support>/logs` by default —
+/// because every scratch Core already isolates that one. Tied to app support
+/// instead, the guarantee tests' daemons wrote into the Operator's real log,
+/// since one of them must keep the real models directory.
 pub fn log_path() -> PathBuf {
-    app_support_dir().join("logs").join("core.log")
+    log_path_for(&runtime_dir())
+}
+
+fn log_path_for(runtime: &Path) -> PathBuf {
+    runtime
+        .parent()
+        .map_or_else(app_support_dir, Path::to_path_buf)
+        .join("logs")
+        .join("core.log")
 }
 
 /// The largest log a start keeps appending to; past it, the start moves it to
@@ -242,6 +255,20 @@ fn set_hidden(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scratch_runtime_directory_takes_the_log_with_it() {
+        let support = Path::new("/Users/op/Library/Application Support/EverTranscript");
+        assert_eq!(
+            log_path_for(&support.join("run")),
+            support.join("logs").join("core.log"),
+            "the Operator's log stays where Q365 put it"
+        );
+        assert_eq!(
+            log_path_for(Path::new("/tmp/scratch/run")),
+            Path::new("/tmp/scratch/logs/core.log")
+        );
+    }
 
     #[test]
     fn the_log_appends_until_it_is_too_large_then_starts_fresh() {
